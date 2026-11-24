@@ -318,7 +318,7 @@ export default class TileEngine {
     focusRenderer() {
         this.ctx.imageSmoothingEnabled = false;
 
-        for (const key of this.config.tilesInFocus) {
+        for (const key in this.mapMaker.tilesInFocus) {
             const [regionX, regionY, col, row] = key.split('_').map(Number);
             const regionKey = `${regionX}_${regionY}`;
             const region = this.mapMaker.map[regionKey];
@@ -355,9 +355,9 @@ export default class TileEngine {
         }
 
 		// Show the 4x4 autotile mask when exactly 16 tiles are focused.
-		if (this.config.tilesInFocus.size !== 16) return;
+		if (Object.keys(this.mapMaker.tilesInFocus).length !== 16) return;
 
-		const focusedTiles = [...this.config.tilesInFocus].map(key => {
+		const focusedTiles = Object.keys(this.mapMaker.tilesInFocus).map(key => {
 			const [regionX, regionY, col, row] = key.split("_").map(Number);
 			return {
 				regionX,
@@ -498,7 +498,7 @@ export default class TileEngine {
                         const localX = tileX - regionX * 8;
                         const localY = tileY - regionY * 8;
 
-                        if (this.config.focus && !this.config.tilesInFocus.has(`${regionX}_${regionY}_${localX}_${localY}`)) {
+                        if (this.config.focus && !Object.hasOwn(this.mapMaker.tilesInFocus, `${regionX}_${regionY}_${localX}_${localY}`)) {
                             continue;
                         }
 
@@ -649,7 +649,7 @@ export default class TileEngine {
 
         if (
             this.config.focus &&
-            !this.config.tilesInFocus.has(`${startRegionX}_${startRegionY}_${startLocalX}_${startLocalY}`)
+            !Object.hasOwn(this.mapMaker.tilesInFocus, `${startRegionX}_${startRegionY}_${startLocalX}_${startLocalY}`)
         ) {
             return;
         }
@@ -679,7 +679,7 @@ export default class TileEngine {
 
             if (
                 this.config.focus &&
-                !this.config.tilesInFocus.has(tileKey)
+                !Object.hasOwn(this.mapMaker.tilesInFocus, tileKey)
             ) {
                 continue;
             }
@@ -1088,7 +1088,7 @@ export default class TileEngine {
                         const localX = ((targetX % 8) + 8) % 8;
                         const localY = ((targetY % 8) + 8) % 8;
                         const key = `${regionX}_${regionY}`;
-                        if (this.config.focus && !this.config.tilesInFocus.has(`${regionX}_${regionY}_${localX}_${localY}`)) {
+                        if (this.config.focus && !Object.hasOwn(this.mapMaker.tilesInFocus, `${regionX}_${regionY}_${localX}_${localY}`)) {
                             continue;
                         }
 
@@ -1333,7 +1333,7 @@ export default class TileEngine {
                                     const y = regionY * 8 + row;
                                     const focusKey = `${key}_${col}_${row}`;
 
-                                    if (this.config.tilesInFocus.has(focusKey)) {
+                                    if (Object.hasOwn(this.mapMaker.tilesInFocus, focusKey)) {
                                         focusTiles.push({ x, y });
                                     }
 
@@ -1365,7 +1365,7 @@ export default class TileEngine {
                                     const localY = tile.y - minY;
 
                                     if (localX < 0 || localX > 3 || localY < 0 || localY > 3) continue;
-                                    if (!this.config.tilesInFocus.has(`${Math.floor(tile.x / 8)}_${Math.floor(tile.y / 8)}_${tile.x % 8}_${tile.y % 8}`)) continue;
+                                    if (!Object.hasOwn(this.mapMaker.tilesInFocus, `${Math.floor(tile.x / 8)}_${Math.floor(tile.y / 8)}_${tile.x % 8}_${tile.y % 8}`)) continue;
                                     
                                     const mask = maskByPosition[localY][localX];
                                     sourceTypes[mask] = tile.type;
@@ -1484,17 +1484,17 @@ export default class TileEngine {
                         }
 
                         this.config.focus = false;
-                        this.config.tilesInFocus.clear();
+                        this.mapMaker.tilesInFocus = {};
                         return;
                     }
 
                     if (!this.config.selectionExists) {
                         this.config.focus = false;
-                        this.config.tilesInFocus.clear();
+                        this.mapMaker.tilesInFocus = {};
                         return;
                     }
 
-                    this.config.tilesInFocus = new Set();
+                    this.mapMaker.tilesInFocus = {};
 
                     for (const key in this.mapMaker.map) {
                         const region = this.mapMaker.map[key];
@@ -1504,13 +1504,13 @@ export default class TileEngine {
                                 const tile = region.tiles[row][col];
 
                                 if (Array.isArray(tile) && tile[1] === "selected") {
-                                    this.config.tilesInFocus.add(`${key}_${col}_${row}`);
+                                    this.mapMaker.tilesInFocus[`${key}_${col}_${row}`] = true;
                                 }
                             }
                         }
                     }
 
-                    this.config.focus = this.config.tilesInFocus.size > 0;
+                    this.config.focus = Object.keys(this.mapMaker.tilesInFocus).length > 0;
                 },
                 type: "tap"
             },

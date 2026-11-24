@@ -57,8 +57,7 @@ export default class Notes {
         this.mapMaker = mapMaker;
         this.searchEngine = new SearchEngine(this.mapMaker);
         this.diceRoller = new DiceRoller();
-        this.firebase = new FirebaseData();
-        this.mapMaker.firebase = this.firebase;
+        this.mapMaker.firebase = new FirebaseData();
         this.mapMaker.notes.templates ??= [];
         this.noteHistory = new Map();
         this.historyApplying = false;
@@ -79,8 +78,9 @@ export default class Notes {
     async load(){
         const uploadId = new URLSearchParams(window.location.search).get("upload");
         if (uploadId) {
+            this.mapMaker.saver.disable();
             try {
-                const uploadedNotes = await this.firebase.load(uploadId);
+                const uploadedNotes = await this.mapMaker.firebase.load(uploadId);
                 if (!uploadedNotes || typeof uploadedNotes !== "object" || Array.isArray(uploadedNotes)) {
                     throw new Error(`No notes were found for upload "${uploadId}".`);
                 }
@@ -170,7 +170,7 @@ export default class Notes {
     loadMessages(){
         // attach to firebase.onDiff
         // for now we just update the message board with the latest messages
-        this.firebase.onDiff((diff, sender) => {
+        this.mapMaker.firebase.onDiff((diff, sender) => {
             // if we don't already have this message, add it to the messages array
             if (!this.messages.some(msg => msg.hash === diff.hash)) {
                 this.messages.push(diff);
@@ -2204,7 +2204,7 @@ export default class Notes {
             if (openCatagories.includes("Upload")) {
                 uploadDetails.setAttribute("open", "");
             }
-            uploadDetails.id = "Upload";
+            uploadDetails.  id = "Upload";
             const uploadSummary = document.createElement("summary");
             uploadSummary.textContent = "Internet";
             addTooltip(uploadSummary, "Upload notes to a server and share the link with others");
@@ -2214,7 +2214,7 @@ export default class Notes {
             uploadFieldset.classList.add("one-column", "plain");
 
             // upload id textarea
-            if (!this.mapMaker.notes["_upload"] || !this.mapMaker.notes["_upload"].id) {
+            if (!this.mapMaker.notes["_upload"]   || !this.mapMaker.notes["_upload"].id) {
                 const uploadIdTextarea = document.createElement("textarea");
                 uploadIdTextarea.id = "note-upload-id";
                 uploadIdTextarea.placeholder = "Username/ID...";
@@ -2306,7 +2306,7 @@ export default class Notes {
                     logRoom(`Could not copy diagnostics: ${error.message}`, true);
                 }
             });
-            this.firebase.onStatus(message => logRoom(message));
+            this.mapMaker.firebase.onStatus(message => logRoom(message));
             window.addEventListener("error", event => {
                 logRoom(`Browser error: ${event.message}`, true);
             });
@@ -2375,7 +2375,7 @@ export default class Notes {
             usernameInput.addEventListener("input", () => {
                 const hasUsername = Boolean(usernameInput.value.trim());
                 roomsInput.classList.toggle("hide", !hasUsername);
-                if (hasUsername && !this.firebase.activeRoomKey) {
+                if (hasUsername && !this.mapMaker.firebase.activeRoomKey) {
                     updateRoomControls("ready");
                 }
             });
@@ -2385,7 +2385,7 @@ export default class Notes {
                 const username = usernameInput.value.trim();
                 if (!roomId || !username) return;
 
-                const firebase = this.firebase;
+                const firebase = this.mapMaker.firebase;
                 const roomKey = `room_${roomId}`;
                 const time = Date.now();
                 try {
@@ -2448,16 +2448,16 @@ export default class Notes {
                 }
             });
             deleteRoomButton.addEventListener("click", async () => {
-                if (!firebase.isHost || !firebase.activeRoomKey) return;
+                if (!this.mapMaker.firebase.isHost || !this.mapMaker.firebase.activeRoomKey) return;
                 if (!confirm("Delete this room for everyone?")) return;
                 try {
-                    await firebase.remove(firebase.activeRoomKey);
-                    for (const username of firebase.rtcPeers.keys()) {
-                        firebase.closeRTC(username);
+                    await this.mapMaker.firebase.remove(this.mapMaker.firebase.activeRoomKey);
+                    for (const username of this.mapMaker.firebase.rtcPeers.keys()) {
+                        this.mapMaker.firebase.closeRTC(username);
                     }
-                    firebase.activeRoomKey = null;
-                    firebase.isHost = false;
-                    firebase.hostUsername = null;
+                    this.mapMaker.firebase.activeRoomKey = null;
+                    this.mapMaker.firebase.isHost = false;
+                    this.mapMaker.firebase.hostUsername = null;
                     updateRoomControls("ready");
                     logRoom("Room deleted.");
                 } catch (error) {
@@ -2466,20 +2466,20 @@ export default class Notes {
             });
             leaveRoomButton.addEventListener("click", async () => {
                 try {
-                    const roomKey = firebase.activeRoomKey;
-                    if (roomKey && firebase.username) {
-                        await firebase.helpers.removeValue(
-                            firebase.roomDataRef(
-                                `players/${encodeURIComponent(firebase.username)}`
+                    const roomKey = this.mapMaker.firebase.activeRoomKey;
+                    if (roomKey && this.mapMaker.firebase.username) {
+                        await this.mapMaker.firebase.helpers.removeValue(
+                            this.mapMaker.firebase.roomDataRef(
+                                `players/${encodeURIComponent(this.mapMaker.firebase.username)}`
                             )
                         );
                     }
-                    for (const username of firebase.rtcPeers.keys()) {
-                        firebase.closeRTC(username);
+                    for (const username of this.mapMaker.firebase.rtcPeers.keys()) {
+                        this.mapMaker.firebase.closeRTC(username);
                     }
-                    firebase.activeRoomKey = null;
-                    firebase.isHost = false;
-                    firebase.hostUsername = null;
+                    this.mapMaker.firebase.activeRoomKey = null;
+                    this.mapMaker.firebase.isHost = false;
+                    this.mapMaker.firebase.hostUsername = null;
                     updateRoomControls("ready");
                     logRoom("Left room.");
                 } catch (error) {
@@ -2496,7 +2496,7 @@ export default class Notes {
             const messageBoard = document.createElement("table");
             messageBoard.id = "note-browser-messages";
             // if we're not in a room, hide the message board
-            if (!this.firebase.hasConnection()) {
+            if (!this.mapMaker.firebase.hasConnection()) {
                 //messageBoard.classList.add("hide");
             }
             this.updateMessages();
@@ -2516,7 +2516,7 @@ export default class Notes {
                 if (!message || !username || !roomId) return;
 
                 try {
-                    await this.firebase.sendDiff({
+                    await this.mapMaker.firebase.sendDiff({
                         sender: username,
                         message: message,
                         timestamp: Date.now()
@@ -2616,7 +2616,7 @@ export default class Notes {
         try {
             const notes = { ...this.mapMaker.notes };
             delete notes._upload;
-            await this.firebase.uploadNotes(id, notes);
+            await this.mapMaker.firebase.uploadNotes(id, notes);
 
             this.mapMaker.notes["_upload"] = { id };
             element.value = txt;
@@ -2634,7 +2634,7 @@ export default class Notes {
         element.textContent = "Removing...";
 
         try {
-            await this.firebase.remove(id);
+            await this.mapMaker.firebase.remove(id);
             delete this.mapMaker.notes["_upload"];
             this.generateCatagories(...getOpenCatagories());
         } catch (error) {

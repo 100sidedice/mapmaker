@@ -161,6 +161,7 @@ export default class ServerManager {
         this.trackRoot("notes", "notes");
         this.trackRoot("markers", "markers");
         this.trackRoot("annotations", "annotations");
+        this.trackRoot("tilesInFocus", "tilesInFocus");
         this.trackImages();
         this.unsubscribe = firebase.onSync((diff) => {
             this.applyDiff(diff).catch(error => {
@@ -268,7 +269,8 @@ export default class ServerManager {
             notes: this.snapshot(this.mapMaker.notes),
             images: clone(this.imageState),
             markers: this.snapshot(this.mapMaker.markers),
-            annotations: this.snapshot(this.mapMaker.annotations)
+            annotations: this.snapshot(this.mapMaker.annotations),
+            tilesInFocus: this.snapshot(this.mapMaker.tilesInFocus)
         };
     }
 

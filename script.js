@@ -32,6 +32,7 @@ class MapMaker extends App{
 			"width": this.canvas.width / this.dpi,
 			"height": this.canvas.height / this.dpi
 		}
+		this.multiplayerMode = "client" // "off", "host", "client"
 		this.visualViewport = window.visualViewport || { width: window.innerWidth, height: window.innerHeight };
 		let textInputFocused = false;
 		const updateViewportHeight = () => {
@@ -77,6 +78,7 @@ class MapMaker extends App{
 				notes: this.notes,
 				config: this.config,
 				zoomLevel: this.zoomLevel,
+				tilesInFocus: this.mapMaker.tilesInFocus,
 				annotations: this.annotations,
 				markers: this.markers,
 			};
@@ -96,6 +98,7 @@ class MapMaker extends App{
 			lastPickedRegion: null,
 			lastPickedGroup: null,
 			lastPicked: null,
+			tilesInFocus: {},
 			markerMode: false,
 			selectedMarker: null,
 			ctrlFromButton: false,
@@ -126,6 +129,7 @@ class MapMaker extends App{
 			if (save.config) this.config = save.config;
 			if (save.notes) this.notes = save.notes;
 			if (save.zoomLevel !== undefined) this.zoomLevel = save.zoomLevel;
+			if (save.tilesInFocus) this.mapMaker.tilesInFocus = save.tilesInFocus;
 			if (save.annotations) this.annotations = save.annotations;
 			if (save.markers) this.markers = save.markers;
 
@@ -166,6 +170,7 @@ class MapMaker extends App{
 			this.config = save.config ?? this.config;
 			this.notes = save.notes ?? this.notes;
 			this.zoomLevel = save.zoomLevel ?? this.zoomLevel;
+			this.mapMaker.tilesInFocus = save.tilesInFocus ?? this.mapMaker.tilesInFocus;
 			this.annotations = save.annotations ?? this.annotations;
 			this.markers = save.markers ?? this.markers;
 		}
@@ -366,6 +371,7 @@ class MapMaker extends App{
 		this.undoHistory.push({
 			map: JSON.parse(JSON.stringify(this.map)),
 			annotations: JSON.parse(JSON.stringify(this.annotations)),
+			tilesInFocus: JSON.parse(JSON.stringify(this.mapMaker.tilesInFocus)),
 			pixelSelection: [...this.pixelSelection],
 			images
 		});
@@ -399,6 +405,7 @@ class MapMaker extends App{
 
 		this.map = snapshot.map;
 		this.annotations = snapshot.annotations;
+		this.tilesInFocus = snapshot.tilesInFocus || {};
 		this.pixelSelection = snapshot.pixelSelection || [];
 		this.serverManager?.trackRoot("regions", "map");
 		this.serverManager?.trackRoot("annotations", "annotations");
@@ -571,6 +578,7 @@ class MapMaker extends App{
 				camera: this.camera,
 				config: this.config,
 				zoomLevel: this.zoomLevel,
+				tilesInFocus: this.mapMaker.tilesInFocus,
 				annotations: this.annotations,
 				markers: this.markers,
 				images: this.saver.serializeCustomImages(this.images)
@@ -607,6 +615,7 @@ class MapMaker extends App{
 					else this.notes = {};
 					if (save.camera) this.camera = save.camera;
 					if (save.config) this.config = save.config;
+					if (save.tilesInFocus) this.mapMaker.tilesInFocus = save.tilesInFocus;
 					if (save.zoomLevel) this.zoomLevel = save.zoomLevel;
 					if (save.annotations) this.annotations = save.annotations;
 					if (save.markers) this.markers = save.markers;
@@ -1408,6 +1417,7 @@ class MapMaker extends App{
 			map: this.map,
 			camera: this.camera,
 			config: this.config,
+			tilesInFocus: this.mapMaker.tilesInFocus,
 			notes: this.notes,
 			zoomLevel: this.zoomLevel,
 			regionTypes: Array.from(this.regionTypes.entries())

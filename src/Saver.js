@@ -3,6 +3,8 @@ export default class Saver {
 		this.db = null;
 		this.saveHook = () => {};
 		this.ready = this.open();
+
+		this.off = false;
 	}
 
 	/**
@@ -32,12 +34,17 @@ export default class Saver {
 		});
 	}
 
+	disable(){
+		this.off = true;
+	}
+
 	/**
 	 * Saves the current MapMaker state.
 	 * @param {Object<string, HTMLImageElement>} images
 	 * @returns {Promise<void>}
 	 */
 	async save(images = {}) {
+		if (this.off) return;
 		await this.ready;
 
 		this.saveHook();
