@@ -9,6 +9,9 @@ export function zipFiles(...canvas_images) {
     return zip.generateAsync({ type: 'blob' });
 
 }
+export function isRecord(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
 export function resizeCanvas() {
     const canvas = document.getElementById('mapCanvas');
     const dpi = window.devicePixelRatio || 1;

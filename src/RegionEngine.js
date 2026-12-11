@@ -525,6 +525,7 @@ export default class RegionEngine {
 
     loadKeymap(){
         this.mapMaker.keyMap = {
+            "z": { action: () => this.mapMaker.undo(), type: "tap" },
             "Shift": { 
                 action: () => { 
                     this.config.shift = true; 
@@ -936,44 +937,7 @@ export default class RegionEngine {
         this.config.regionSelectionExists = regionSelectionExists;
 
 
-        // update tile container 
-        const tileContainer = document.getElementById('tileContainer');
-        for (const tileType in this.mapMaker.images) {
-            // if a tile type is not a valid id under tileContainer, add it (img element with id of tile type)
-            if (!document.getElementById(tileType)) {
-                const img = document.createElement('img');
-                img.src = this.mapMaker.images[tileType].src;
-                img.id = tileType;
-                img.classList.add('tile');
-                img.draggable = true;
-                img.addEventListener('dragstart', (e) => {
-                    e.dataTransfer.setData('text/plain', tileType);
-                });
-                // add event listener for click to select tile type
-                img.addEventListener('click', () => {
-                    this.config.selectedTileType = tileType;
-                });
-                tileContainer.appendChild(img);
-            }
-            // if a tile type is not in this.images, remove it from tileContainer, as it's not an option
-            if (!this.mapMaker.images[tileType]) {
-                const img = document.getElementById(tileType);
-                if (img) {
-                    tileContainer.removeChild(img);
-                }
-            }
-            // if tile type is selected, add a border to it, otherwise remove the border (toggle selected class)
-            const img = document.getElementById(tileType);
-            if (img) {
-                if (this.config.selectedTileType === tileType) {
-                    img.classList.add('selected');
-                } else if (img.classList.contains('selected')) {
-                    img.classList.remove('selected');
-                }
-            }
-        }
-
-        
+        this.mapMaker.TileEngine.updateToolbar();
     }
 
     queueRegion(key, tiles){

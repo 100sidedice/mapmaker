@@ -1,6 +1,7 @@
 export default class TileEngine {
     constructor(mapMaker) {
         this.mapMaker = mapMaker;
+        this.config = mapMaker.config;
         this.queue = new Map(); // for rasterization of regions
         this.time = 0;
         this.fillAnimationDuration = 15;
@@ -14,6 +15,208 @@ export default class TileEngine {
         this.clipboard = mapMaker.clipboard;
         this.lastPicked = mapMaker.lastPicked;
         this.config.alt = mapMaker.alt;
+        this.ensureTileGroups();
+        this.updateToolbar();
+    }
+
+    createTileGroup(tiles = []) {
+        return { id: `tile-group-${crypto.randomUUID()}`, tiles };
+    }
+
+    ensureTileGroups() {
+        const tileTypes = Object.keys(this.mapMaker.images).filter(tileType => tileType !== "addTile");
+
+        if (!Array.isArray(this.config.tileGroups)) {
+            const assigned = new Set();
+            this.config.tileGroups = [];
+            for (const tileset of Object.values(this.config.tilesets ?? {})) {
+                const tiles = [...new Set(Object.values(tileset))]
+                    .filter(tileType => tileTypes.includes(tileType) && !assigned.has(tileType));
+                if (tiles.length) {
+                    this.config.tileGroups.push(this.createTileGroup(tiles));
+                    tiles.forEach(tileType => assigned.add(tileType));
+                }
+            }
+            const remainingTiles = tileTypes.filter(tileType => !assigned.has(tileType));
+            if (remainingTiles.length) this.config.tileGroups.push(this.createTileGroup(remainingTiles));
+        }
+
+        const validTiles = new Set(tileTypes);
+        const assignedTiles = new Set();
+        this.config.tileGroups = this.config.tileGroups
+            .filter(group => group && typeof group.id === "string" && Array.isArray(group.tiles))
+            .map(group => {
+                group.tiles = group.tiles.filter(tileType => {
+                    if (!validTiles.has(tileType) || assignedTiles.has(tileType)) return false;
+                    assignedTiles.add(tileType);
+                    return true;
+                });
+                return group;
+            });
+
+        const ungroupedTiles = tileTypes.filter(tileType => !assignedTiles.has(tileType));
+        if (ungroupedTiles.length) {
+            if (this.config.tileGroups.length) this.config.tileGroups[0].tiles.push(...ungroupedTiles);
+            else this.config.tileGroups.push(this.createTileGroup(ungroupedTiles));
+        }
+        if (!this.config.tileGroups.length && !tileTypes.length) {
+            this.config.tileGroups.push(this.createTileGroup());
+        }
+
+        const selectedGroup = this.config.tileGroups.find(group =>
+            group.tiles.includes(this.config.selectedTileType)
+        );
+        if (selectedGroup) this.config.selectedTileGroup = selectedGroup.id;
+        else if (!this.config.tileGroups.some(group => group.id === this.config.selectedTileGroup)) {
+            this.config.selectedTileGroup = this.config.tileGroups[0]?.id;
+        }
+    }
+
+    addTileToGroup(tileType, groupId = this.config.selectedTileGroup) {
+        this.ensureTileGroups();
+        let group = this.config.tileGroups.find(item => item.id === groupId);
+        if (!group) {
+            group = this.config.tileGroups[0] ?? this.createTileGroup();
+            if (!this.config.tileGroups.includes(group)) this.config.tileGroups.push(group);
+        }
+        for (const existingGroup of this.config.tileGroups) {
+            existingGroup.tiles = existingGroup.tiles.filter(item => item !== tileType);
+        }
+        group.tiles.push(tileType);
+        this.config.selectedTileGroup = group.id;
+    }
+
+    saveTileGroups() {
+        this.mapMaker.saver.save(this.mapMaker.images).catch(error => {
+            console.error("Failed to save tile groups.", error);
+        });
+    }
+
+    removeTileGroup(groupId) {
+        if (this.config.tileGroups.length <= 1) return;
+        const group = this.config.tileGroups.find(item => item.id === groupId);
+        const targetGroup = this.config.tileGroups.find(item => item !== group);
+        if (!group || !targetGroup) return;
+
+        targetGroup.tiles.push(...group.tiles);
+        this.config.tileGroups = this.config.tileGroups.filter(item => item !== group);
+        if (this.config.selectedTileGroup === group.id) {
+            this.config.selectedTileGroup = targetGroup.id;
+        }
+        this.updateToolbar();
+        this.saveTileGroups();
+    }
+
+    deleteTileType(tileType) {
+        if (!tileType || !this.mapMaker.images[tileType]) return;
+
+        const tilesToDelete = new Set();
+        const tilesetsToDelete = [];
+        for (const [id, tileset] of Object.entries(this.config.tilesets ?? {})) {
+            if (!Object.values(tileset).includes(tileType)) continue;
+            tilesetsToDelete.push(id);
+            for (const [mask, type] of Object.entries(tileset)) {
+                if (mask !== "1111" && mask !== "0000") tilesToDelete.add(type);
+            }
+        }
+        if (tilesetsToDelete.length === 0) tilesToDelete.add(tileType);
+
+        for (const id of tilesetsToDelete) delete this.config.tilesets[id];
+        for (const type of tilesToDelete) delete this.mapMaker.images[type];
+        for (const group of this.config.tileGroups ?? []) {
+            group.tiles = group.tiles.filter(type => !tilesToDelete.has(type));
+        }
+
+        for (const region of Object.values(this.mapMaker.map)) {
+            for (let row = 0; row < 8; row++) {
+                for (let col = 0; col < 8; col++) {
+                    const tile = region.tiles[row][col];
+                    if (Array.isArray(tile) && tilesToDelete.has(tile[0])) {
+                        region.tiles[row][col] = "";
+                    }
+                }
+            }
+        }
+
+        if (tilesetsToDelete.length > 0) this.config.tilingset = {};
+        if (tilesToDelete.has(this.config.selectedTileType)) {
+            this.config.selectedTileType = null;
+        }
+        this.updateToolbar();
+        this.saveTileGroups();
+        this.updateRegions();
+    }
+
+    showTileContextMenu(event, group) {
+        event.preventDefault();
+        event.stopPropagation();
+
+        if (!this.tileContextMenu) {
+            const menu = document.createElement("div");
+            menu.id = "tileContextMenu";
+            menu.className = "tile-context-menu hide";
+            menu.setAttribute("role", "menu");
+            document.body.appendChild(menu);
+            document.addEventListener("pointerdown", pointerEvent => {
+                if (!menu.contains(pointerEvent.target)) menu.classList.add("hide");
+            });
+            document.addEventListener("keydown", keyEvent => {
+                if (keyEvent.key === "Escape") menu.classList.add("hide");
+            });
+            this.tileContextMenu = menu;
+        }
+
+        const menu = this.tileContextMenu;
+        menu.replaceChildren();
+        const tileType = event.target.closest(".tile")?.id ??
+            (group.tiles.includes(this.config.selectedTileType) ? this.config.selectedTileType : null);
+        const actions = [];
+        if (tileType) {
+            actions.push({
+                label: "Remove tile",
+                confirmLabel: "Confirm remove tile?",
+                run: () => this.deleteTileType(tileType)
+            });
+        }
+        if (this.config.tileGroups.length > 1) {
+            actions.push({
+                label: "Remove row",
+                confirmLabel: "Confirm remove row?",
+                run: () => this.removeTileGroup(group.id)
+            });
+        }
+        if (!actions.length) {
+            menu.classList.add("hide");
+            return;
+        }
+
+        for (const action of actions) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = action.label;
+            button.setAttribute("role", "menuitem");
+            button.addEventListener("click", () => {
+                if (!button.dataset.confirming) {
+                    button.dataset.confirming = "true";
+                    button.textContent = action.confirmLabel;
+                    setTimeout(() => {
+                        delete button.dataset.confirming;
+                        button.textContent = action.label;
+                    }, 2500);
+                    return;
+                }
+                action.run();
+                menu.classList.add("hide");
+            });
+            menu.appendChild(button);
+        }
+
+        menu.classList.remove("hide");
+        const left = Math.min(event.clientX, window.innerWidth - menu.offsetWidth - 8);
+        const top = Math.min(event.clientY, window.innerHeight - menu.offsetHeight - 8);
+        menu.style.left = `${Math.max(8, left)}px`;
+        menu.style.top = `${Math.max(8, top)}px`;
+        menu.querySelector("button")?.focus();
     }
 
     setFillAnimationDuration(duration) {
@@ -879,6 +1082,8 @@ export default class TileEngine {
 
     loadKeymap(){
         this.mapMaker.keyMap = {
+            "t": { action: () => this.mapMaker.toggleSingleTileMode(), type: "tap" },
+            "z": { action: () => this.mapMaker.undo(), type: "tap" },
             // rect tool
             "Shift": { 
                 action: () => { 
@@ -1453,6 +1658,12 @@ export default class TileEngine {
                                         this.config.tilesets ??= {};
                                         this.config.tilesets[tilesetId] = tileset;
                                         this.config.tilingset = tileset;
+                                        const tileGroup = this.createTileGroup([...new Set(Object.values(tileset))]);
+                                        for (const group of this.config.tileGroups) {
+                                            group.tiles = group.tiles.filter(type => !tileGroup.tiles.includes(type));
+                                        }
+                                        this.config.tileGroups.push(tileGroup);
+                                        this.config.selectedTileGroup = tileGroup.id;
 
                                         for (let row = 0; row < 4; row++) {
                                             for (let col = 0; col < 4; col++) {
@@ -1477,6 +1688,7 @@ export default class TileEngine {
                                         }
 
                                         this.updateToolbar();
+                                        this.saveTileGroups();
                                         alert("Autotile set generated!");
                                     }
                                 }
@@ -1532,9 +1744,11 @@ export default class TileEngine {
                     ctx.drawImage(source, 0, 0);
 
                     this.mapMaker.images[tileType] = canvas;
+                    this.addTileToGroup(tileType);
                     this.config.selectedTileType = tileType;
 
                     this.updateToolbar();
+                    this.saveTileGroups();
                 },
                 type: "tap"
             },
@@ -1545,57 +1759,7 @@ export default class TileEngine {
 
                     this.backspaceTimer = setTimeout(() => {
                         this.backspaceTimer = null;
-
-                        const tileType = this.config.selectedTileType;
-
-                        if (!tileType || !this.mapMaker.images[tileType]) return;
-                        const tilesToDelete = new Set();
-                        const tilesetsToDelete = [];
-
-                        for (const [id, tileset] of Object.entries(this.config.tilesets ?? {})) {
-                            if (Object.values(tileset).includes(tileType)) {
-                                tilesetsToDelete.push(id);
-
-                                for (const [mask, type] of Object.entries(tileset)) {
-                                    if (mask !== "1111" && mask !== "0000") {
-                                        tilesToDelete.add(type);
-                                    }
-                                }
-                            }
-                        }
-
-                        if (tilesetsToDelete.length === 0) tilesToDelete.add(tileType);
-                        
-
-                        for (const id of tilesetsToDelete) {
-                            delete this.config.tilesets[id];
-                        }
-
-                        for (const type of tilesToDelete) {
-                            delete this.mapMaker.images[type];
-                        }
-
-                        for (const key in this.mapMaker.map) {
-                            const region = this.mapMaker.map[key];
-
-                            for (let row = 0; row < 8; row++) {
-                                for (let col = 0; col < 8; col++) {
-                                    const tile = region.tiles[row][col];
-
-                                    if (Array.isArray(tile) && tilesToDelete.has(tile[0])) {
-                                        region.tiles[row][col] = "";
-                                    }
-                                }
-                            }
-                        }
-
-                        if (tilesetsToDelete.length > 0) {
-                            this.config.tilingset = {};
-                        }
-
-                        this.config.selectedTileType = null;
-                        this.updateToolbar();
-                        this.updateRegions();
+                        this.deleteTileType(this.config.selectedTileType);
                     }, 1000);
                 },
                 "release-action": () => {
@@ -1635,68 +1799,115 @@ export default class TileEngine {
         return canvas;
     }
 
-    updateToolbar() {
+    updateToolbar(refreshTiles = false) {
         const tileContainer = document.getElementById("tileContainer");
+        if (!tileContainer) return;
 
-        for (const tileType in this.mapMaker.images) {
-            let img = document.getElementById(tileType);
+        this.ensureTileGroups();
+        const signature = JSON.stringify(this.config.tileGroups.map(group => [group.id, group.tiles]));
+        if (this.tileGroupsSignature !== signature) {
+            tileContainer.replaceChildren();
 
-            if (!img) {
-                const source = this.mapMaker.images[tileType];
-                img = document.createElement("img");
+            this.config.tileGroups.forEach((group, index) => {
+                const row = document.createElement("div");
+                row.className = "tile-row";
+                row.dataset.groupId = group.id;
+                row.setAttribute("aria-label", `Tile row ${index + 1}`);
+                row.addEventListener("contextmenu", event => this.showTileContextMenu(event, group));
 
-                if (source.toDataURL) {
-                    img.src = source.toDataURL();
-                } else {
-                    img.src = source.src;
-                }
-
-                img.id = tileType;
-                img.classList.add("tile");
-                img.draggable = true;
-
-                img.addEventListener("dragstart", (e) => {
-                    e.dataTransfer.setData("text/plain", tileType);
+                const tileList = document.createElement("div");
+                tileList.className = "tile-row-tiles";
+                tileList.addEventListener("dragover", event => event.preventDefault());
+                tileList.addEventListener("drop", event => {
+                    event.preventDefault();
+                    const tileType = event.dataTransfer.getData("text/plain");
+                    if (!this.mapMaker.images[tileType]) return;
+                    this.addTileToGroup(tileType, group.id);
+                    this.updateToolbar();
+                    this.saveTileGroups();
                 });
 
-                
-                img.addEventListener("click", (e) => {
-                    this.config.selectedTileType = tileType;
+                for (const tileType of group.tiles) {
+                    if (!this.mapMaker.images[tileType]) continue;
+                    const img = document.createElement("img");
+                    img.id = tileType;
+                    img.className = "tile";
+                    img.draggable = true;
+                    img.addEventListener("dragstart", event => {
+                        event.dataTransfer.setData("text/plain", tileType);
+                    });
+                    img.addEventListener("contextmenu", event => {
+                        this.showTileContextMenu(event, group);
+                    });
+                    img.addEventListener("click", event => {
+                        this.config.selectedTileType = tileType;
+                        this.config.selectedTileGroup = group.id;
 
-                    if (e.shiftKey) {
-                        for (const tileset of Object.values(this.config.tilesets ?? {})) {
-                            if (Object.values(tileset).includes(tileType)) {
-                                this.config.tilingset = tileset;
-                                alert("Selected tileset for editing!");
-                                break;
+                        if (event.shiftKey) {
+                            for (const tileset of Object.values(this.config.tilesets ?? {})) {
+                                if (Object.values(tileset).includes(tileType)) {
+                                    this.config.tilingset = tileset;
+                                    alert("Selected tileset for editing!");
+                                    break;
+                                }
                             }
                         }
-                    }
+                        this.updateToolbar();
+                    });
+                    tileList.appendChild(img);
+                }
 
+                const addTileButton = document.createElement("button");
+                addTileButton.className = "tile-row-add";
+                addTileButton.type = "button";
+                addTileButton.textContent = "+";
+                addTileButton.setAttribute("aria-label", `Add tile to row ${index + 1}`);
+                addTileButton.addEventListener("click", () => {
+                    this.mapMaker.PixelEngine.addTile(group.id);
                     this.updateToolbar();
+                    this.saveTileGroups();
                 });
+                row.appendChild(tileList);
+                row.appendChild(addTileButton);
+                tileContainer.appendChild(row);
+            });
 
-
-                tileContainer.appendChild(img);
-            }
-
-            if (this.config.selectedTileType === tileType) {
-                img.classList.add("selected");
-            } else {
-                img.classList.remove("selected");
-            }
+            const addRowButton = document.createElement("button");
+            addRowButton.className = "tile-row-add-group";
+            addRowButton.type = "button";
+            addRowButton.textContent = "Add row";
+            addRowButton.addEventListener("click", () => {
+                this.config.tileGroups.push(this.createTileGroup());
+                this.updateToolbar();
+                this.saveTileGroups();
+            });
+            tileContainer.appendChild(addRowButton);
+            this.tileGroupsSignature = signature;
         }
 
-        for (const img of tileContainer.querySelectorAll(".tile")) {
-            if (!this.mapMaker.images[img.id]) {
-                img.remove();
+        for (const group of this.config.tileGroups) {
+            for (const tileType of group.tiles) {
+                const img = document.getElementById(tileType);
+                const source = this.mapMaker.images[tileType];
+                if (!img || !source) continue;
+                if (refreshTiles || img.tileSource !== source) {
+                    img.src = source instanceof HTMLCanvasElement ? source.toDataURL() : source.src;
+                    img.tileSource = source;
+                }
+                img.classList.toggle("selected", this.config.selectedTileType === tileType);
             }
         }
         if (!this.config.selectedTileType) {
-            const secondTile = tileContainer.querySelector(".tile:nth-child(2)");
-            if (secondTile) {
-                this.config.selectedTileType = secondTile.id;
+            const firstTile = this.config.tileGroups.flatMap(group => group.tiles)[0];
+            if (firstTile) {
+                this.config.selectedTileType = firstTile;
+                this.config.selectedTileGroup = this.config.tileGroups.find(group =>
+                    group.tiles.includes(firstTile)
+                )?.id;
             }
+        }
+        for (const row of tileContainer.querySelectorAll(".tile-row")) {
+            row.classList.toggle("selected-row", row.dataset.groupId === this.config.selectedTileGroup);
         }
     }
     
@@ -1800,57 +2011,7 @@ export default class TileEngine {
         this.config.selectionExists = selectionExists;
 
 
-        // update tile container 
-        const tileContainer = document.getElementById('tileContainer');
-        for (const tileType in this.mapMaker.images) {
-            if (!document.getElementById(tileType)) {
-                const img = document.createElement('img');
-                if (this.mapMaker.images[tileType] instanceof HTMLCanvasElement) {
-                    img.src = this.mapMaker.images[tileType].toDataURL();
-                } else {
-                    img.src = this.mapMaker.images[tileType].src;
-                }
-                img.id = tileType;
-                img.classList.add('tile');
-                img.draggable = true;
-                img.addEventListener('dragstart', (e) => {
-                    e.dataTransfer.setData('text/plain', tileType);
-                });
-                // add event listener for click to select tile type
-                img.addEventListener("click", (e) => {
-                    this.config.selectedTileType = tileType;
-
-                    if (e.shiftKey) {
-                        for (const tileset of Object.values(this.config.tilesets ?? {})) {
-                            if (Object.values(tileset).includes(tileType)) {
-                                this.config.tilingset = tileset;
-                                break;
-                            }
-                        }
-                    }
-
-                    this.updateToolbar();
-                });
-
-                tileContainer.appendChild(img);
-            }
-            // if a tile type is not in this.images, remove it from tileContainer, as it's not an option
-            if (!this.mapMaker.images[tileType]) {
-                const img = document.getElementById(tileType);
-                if (img) {
-                    tileContainer.removeChild(img);
-                }
-            }
-            // if tile type is selected, add a border to it, otherwise remove the border (toggle selected class)
-            const img = document.getElementById(tileType);
-            if (img) {
-                if (this.config.selectedTileType === tileType) {
-                    img.classList.add('selected');
-                } else if (img.classList.contains('selected')) {
-                    img.classList.remove('selected');
-                }
-            }
-        }
+        this.updateToolbar();
     }
     scrollToSelectedTile(){
         const selectedTile = document.querySelector('#tileContainer .selected');

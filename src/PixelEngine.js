@@ -14,13 +14,6 @@ export default class PixelEngine {
         this.lastPicked = mapMaker.lastPicked;
         this.config.alt = mapMaker.alt;
         this.update()
-        const addTile = document.getElementById("addTile");
-        if (addTile) {
-            addTile.addEventListener("click", () => {
-                console.log("Clicked!")
-                this.addTile();
-            });
-        }   
     }
 
     setFillAnimationDuration(duration) {
@@ -483,7 +476,7 @@ export default class PixelEngine {
     /**
      * Creates a new blank tile type and selects it.
      */
-    addTile() {
+    addTile(groupId = this.config.selectedTileGroup) {
         const tileType = `tile_${crypto.randomUUID()}`;
         const canvas = document.createElement("canvas");
 
@@ -496,7 +489,9 @@ export default class PixelEngine {
         ctx.fillRect(0, 0, 32, 32);
 
         this.mapMaker.images[tileType] = canvas;
+        this.mapMaker.TileEngine.addTileToGroup(tileType, groupId);
         this.config.selectedTileType = tileType;
+        this.updateToolbar();
     }
 
     getMouseTile() {
@@ -616,6 +611,8 @@ export default class PixelEngine {
     }
     loadKeymap(){
         this.mapMaker.keyMap = {
+            "t": { action: () => this.mapMaker.toggleSingleTileMode(), type: "tap" },
+            "z": { action: () => this.mapMaker.undo(), type: "tap" },
             // rect tool
             "Shift": { 
                 action: () => { 
@@ -1358,50 +1355,7 @@ export default class PixelEngine {
         return [red, green, blue].map(channel => Math.round((channel + match) * 255));
     }
     updateToolbar() {
-        const tileContainer = document.getElementById("tileContainer");
-        if (!tileContainer) return;
-
-        for (const tileType in this.mapMaker.images) {
-            const source = this.mapMaker.images[tileType];
-            let img = document.getElementById(tileType);
-
-            if (!img) {
-                img = document.createElement("img");
-                img.id = tileType;
-                img.classList.add("tile");
-                img.draggable = true;
-
-                img.addEventListener("dragstart", (e) => {
-                    e.dataTransfer.setData("text/plain", tileType);
-                });
-
-                img.addEventListener("click", () => {
-                    this.config.selectedTileType = tileType;
-                    this.updateToolbar();
-                });
-
-                tileContainer.appendChild(img);
-            }
-
-            // Refresh the thumbnail from the current canvas/image.
-            if (source instanceof HTMLCanvasElement) {
-                img.src = source.toDataURL();
-            } else if (source) {
-                img.src = source.src;
-            }
-
-            if (this.config.selectedTileType === tileType) {
-                img.classList.add("selected");
-            } else {
-                img.classList.remove("selected");
-            }
-        }
-
-        for (const img of tileContainer.querySelectorAll(".tile")) {
-            if (!this.mapMaker.images[img.id]) {
-                img.remove();
-            }
-        }
+        this.mapMaker.TileEngine.updateToolbar(true);
     }
     
     loadMouse(mouse){

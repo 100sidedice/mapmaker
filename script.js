@@ -1,10 +1,11 @@
-import { zipFiles, resizeCanvas } from './helpers.js';
+import { zipFiles, resizeCanvas, isRecord } from './helpers.js';
 import App from './src/App.js';
 import Mouse from './src/Mouse.js';
 import TileEngine from './src/TileEngine.js';
 import RegionEngine from './src/RegionEngine.js';
 import PixelEngine from './src/PixelEngine.js';
 import SpaceEngine from './src/SpaceEngine.js';
+import SingleTileEngine from './src/SingleTileEngine.js';
 import Saver from './src/Saver.js';
 import { hashTiles } from './helpers.js';
 import Notes from './src/Notes.js';
@@ -72,18 +73,26 @@ class MapMaker extends App{
 
 		this.saver = new Saver();
 		this.saver.saveHook = () => {
+			const viewCamera = this.singleTileMode && this.singleTileView
+				? this.singleTileView.camera
+				: this.camera;
+			const viewZoomLevel = this.singleTileMode && this.singleTileView
+				? this.singleTileView.zoomLevel
+				: this.zoomLevel;
 			this.saver.saveFile = {
 				map: this.map,
-				camera: this.camera,
+				camera: viewCamera,
 				notes: this.notes,
 				config: this.config,
-				zoomLevel: this.zoomLevel,
-				tilesInFocus: this.mapMaker.tilesInFocus,
+				zoomLevel: viewZoomLevel,
+				tilesInFocus: this.tilesInFocus,
 				annotations: this.annotations,
 				markers: this.markers,
 			};
 		};
 		this.zoomLevel = 1; // 0 = pixel, 1 = tile, 2 = region
+		this.singleTileMode = false;
+		this.singleTileView = null;
 		// Config declaration
 		this.config = {
 			showPreview: null,
@@ -105,6 +114,7 @@ class MapMaker extends App{
 			pixelStep: 5,
 			pixelColorMode: "value"
 		}
+		this.tilesInFocus = this.config.tilesInFocus;
 		this.zoomLevel = 1;
 		// give a default region type (default hash is filled floor with wall outline)
 		this.defaultRegion = [];
@@ -123,33 +133,6 @@ class MapMaker extends App{
 			this.defaultRegion.push(row);
 		}
 		this.defaultRegionHash = 1588504069;
-		this.saver.load((save) => {
-			if (save.map) this.map = save.map;
-			if (save.camera) this.camera = save.camera;
-			if (save.config) this.config = save.config;
-			if (save.notes) this.notes = save.notes;
-			if (save.zoomLevel !== undefined) this.zoomLevel = save.zoomLevel;
-			if (save.tilesInFocus) this.mapMaker.tilesInFocus = save.tilesInFocus;
-			if (save.annotations) this.annotations = save.annotations;
-			if (save.markers) this.markers = save.markers;
-
-			// Normalize map first
-			for (const key in this.map) {
-				for (let row = 0; row < 8; row++) {
-					for (let col = 0; col < 8; col++) {
-						const tile = this.map[key].tiles[row][col];
-
-						if (typeof tile === "string" && tile !== "") {
-							this.map[key].tiles[row][col] = [tile, ""];
-						}
-					}
-				}
-			}
-			
-
-			// regionTypes is derived data; rebuild it
-			this.rebuildRegionTypes();
-		});
 
 		this.inputContext = null;
 		this.pointerPosition = null;
@@ -162,26 +145,30 @@ class MapMaker extends App{
 		this.serverManager = null;
 	}
 	async load() {
-		const save = await this.saver.load();
-
-		if (save) {
-			this.map = save.map ?? this.map;
-			this.camera = save.camera ?? this.camera;
-			this.config = save.config ?? this.config;
-			this.notes = save.notes ?? this.notes;
-			this.zoomLevel = save.zoomLevel ?? this.zoomLevel;
-			this.mapMaker.tilesInFocus = save.tilesInFocus ?? this.mapMaker.tilesInFocus;
-			this.annotations = save.annotations ?? this.annotations;
-			this.markers = save.markers ?? this.markers;
+		let save = null;
+		try {
+			save = await this.saver.load();
+		} catch (error) {
+			console.error("Failed to load saved MapMaker state.", error);
+			this.saver.disable();
+			alert(`Failed to load saved MapMaker state. Starting with a new map.\n\n${error.message}`);
+		}
+		try {
+			if (save) await this.applySave(save);
+			else await this.loadImages();
+		} catch (error) {
+			console.error("Failed to apply saved MapMaker state.", error);
+			alert(`Failed to apply saved MapMaker state. Starting with a new map.\n\n${error.message}`);
+			await this.loadImages();
 		}
 		this.config.pixelStep ??= 5;
 		this.config.pixelColorMode ??= "value";
 
-		await this.loadImages(save?.images);
 		this.PixelEngine = new PixelEngine(this);
 		this.TileEngine = new TileEngine(this);
 		this.RegionEngine = new RegionEngine(this);
 		this.SpaceEngine = new SpaceEngine(this);
+		this.SingleTileEngine = new SingleTileEngine(this);
 
 		this.loadKeymap();
 		this.loadMouse(true);
@@ -192,6 +179,7 @@ class MapMaker extends App{
 		this.TileEngine.load(this);
 		this.RegionEngine.load(this);
 		this.SpaceEngine.load(this);
+		this.SingleTileEngine.load(this);
 
 		initializeTooltips();
 		const [slider, event] = createColorSlider(null, (color) => {
@@ -211,12 +199,89 @@ class MapMaker extends App{
 		this.createToolbar();
 		this.saver.startAutosave(this.images);
 	}
+	async applySave(save) {
+		if (!isRecord(save)) throw new Error("The save file must contain a JSON object.");
+		
+
+		if (save.map !== undefined) {
+			if (!isRecord(save.map)) console.warn("Skipping invalid map in save file.");
+			else {
+				const map = {};
+				for (const [key, region] of Object.entries(save.map)) {
+					if (!/^-?\d+_-?\d+$/.test(key) || !isRecord(region) || !Array.isArray(region.tiles)) {
+						console.warn(`Skipping invalid map region "${key}".`);
+						continue;
+					}
+					let skippedTiles = false;
+					const tiles = Array.from({ length: 8 }, (_, row) =>
+						Array.from({ length: 8 }, (_, col) => {
+							const tile = Array.isArray(region.tiles[row]) ? region.tiles[row][col] : undefined;
+							if (tile === undefined || tile === null || tile === "") return "";
+							if (typeof tile === "string") return [tile, ""];
+							if (Array.isArray(tile) && typeof tile[0] === "string") {
+								return [tile[0], typeof tile[1] === "string" ? tile[1] : ""];
+							}
+							skippedTiles = true;
+							return "";
+						})
+					);
+					if (skippedTiles) console.warn(`Skipped invalid tiles in map region "${key}".`);
+					map[key] = { ...region, tiles };
+				}
+				this.map = map;
+			}
+		}
+
+		if (save.camera !== undefined) {
+			if (!isRecord(save.camera)) console.warn("Skipping invalid camera settings in save file.");
+			else {
+				const camera = { ...this.camera };
+				for (const key of ["x", "y", "vx", "vy", "speed", "zoom", "width", "height"]) {
+					if (Number.isFinite(save.camera[key])) camera[key] = save.camera[key];
+				}
+				this.camera = camera;
+			}
+		}
+		if (save.config !== undefined) {
+			if (!isRecord(save.config)) console.warn("Skipping invalid configuration in save file.");
+			else {
+				this.config = { ...this.config, ...save.config };
+				for (const engine of [this.PixelEngine, this.TileEngine, this.RegionEngine, this.SpaceEngine, this.SingleTileEngine]) {
+					if (engine) engine.config = this.config;
+				}
+			}
+		}
+		if (save.notes !== undefined) {
+			if (isRecord(save.notes)) this.notes = save.notes;
+			else console.warn("Skipping invalid notes in save file.");
+		}
+		if (Number.isInteger(save.zoomLevel) && save.zoomLevel >= 0 && save.zoomLevel <= 3) this.zoomLevel = save.zoomLevel;
+		else if (save.zoomLevel !== undefined) {
+			console.warn("Skipping invalid zoom level in save file.");
+		}
+		if (save.tilesInFocus !== undefined) {
+			if (isRecord(save.tilesInFocus)) this.tilesInFocus = save.tilesInFocus;
+			else console.warn("Skipping invalid tile focus data in save file.");
+		} else if (isRecord(this.config.tilesInFocus)) {
+			this.tilesInFocus = this.config.tilesInFocus;
+		}
+		if (save.annotations !== undefined) {
+			if (Array.isArray(save.annotations)) this.annotations = save.annotations;
+			else console.warn("Skipping invalid annotations in save file.");
+		}
+		if (save.markers !== undefined) {
+			if (Array.isArray(save.markers)) this.markers = save.markers;
+			else console.warn("Skipping invalid markers in save file.");
+		}
+
+		await this.loadImages(save.images);
+	}
 	/**
 	 * Loads the default and saved tile images.
-	 * @param {Object<string, Blob>} savedImages
+	 * @param {Object<string, Blob|string>} savedImages
 	 * @returns {Promise<void>}
 	 */
-	async loadImages(savedImages = {}) {
+	async loadImages(savedImages) {
 		const files = {
 			addTile: "assets/add.png",
 			floor: "assets/floor.png",
@@ -224,14 +289,39 @@ class MapMaker extends App{
 			marker: "assets/marker.png",
 		};
 		for (const [key, src] of Object.entries(files)) {
-			this.images[key] = await this.loadImage(src);
+			try {
+				this.images[key] = await this.loadImage(src);
+			} catch (error) {
+				console.warn(`Failed to load default image "${key}".`, error);
+			}
+		}
+		if (savedImages === undefined || savedImages === null) return;
+		if (!isRecord(savedImages)) {
+			console.warn("Skipping invalid images in save file.");
+			return;
 		}
 		for (const key of Object.keys(this.images)) {
 			if (key.startsWith("tile_")) delete this.images[key];
 		}
-		for (const [key, blob] of Object.entries(savedImages)) {
-			const src = typeof blob === "string" ? blob : URL.createObjectURL(blob);
-			this.images[key] = await this.loadImage(src);
+		for (const [key, imageData] of Object.entries(savedImages)) {
+			let src;
+			let objectUrl;
+			try {
+				if (typeof imageData === "string") {
+					src = imageData;
+				} else if (imageData instanceof Blob) {
+					objectUrl = URL.createObjectURL(imageData);
+					src = objectUrl;
+				} else {
+					console.warn(`Skipping invalid image "${key}" in save file.`);
+					continue;
+				}
+				this.images[key] = await this.loadImage(src);
+			} catch (error) {
+				console.warn(`Failed to load image "${key}" from save file.`, error);
+			} finally {
+				if (objectUrl) URL.revokeObjectURL(objectUrl);
+			}
 		}
 	}
 
@@ -254,13 +344,22 @@ class MapMaker extends App{
 		this.alt = false;
 		this.ctrl = false;
 
-		if (this.zoomLevel === 0) this.PixelEngine.loadKeymap();
-		if (this.zoomLevel === 1) this.TileEngine.loadKeymap();
-		if (this.zoomLevel === 2) this.RegionEngine.loadKeymap();
-		if (this.zoomLevel === 3) this.SpaceEngine.loadKeymap();
+		if (this.singleTileMode) this.SingleTileEngine.loadKeymap();
+		else if (this.zoomLevel === 0) this.PixelEngine.loadKeymap();
+		else if (this.zoomLevel === 1) this.TileEngine.loadKeymap();
+		else if (this.zoomLevel === 2) this.RegionEngine.loadKeymap();
+		else if (this.zoomLevel === 3) this.SpaceEngine.loadKeymap();
 
+		this.keymapGeneration = (this.keymapGeneration ?? 0) + 1;
 		this.activeKeys = new Set();
 		this.pausedKeys = new Set();
+		if (this.config) {
+			this.config.shift = false;
+			this.config.alt = false;
+			this.config.ctrl = false;
+		}
+		if (this.mouse?.extraData) this.mouse.extraData.shiftPos = null;
+		this.physicalKeys ??= new Set();
 
 		if (this.keyListenersBound) return;
 		this.keyListenersBound = true;
@@ -274,14 +373,19 @@ class MapMaker extends App{
 			) {
 				return;
 			}
+			if (this.physicalKeys.has(event.key)) return;
+			this.physicalKeys.add(event.key);
 			if (this.keyMap[event.key]) {
 				this.activeKeys.add(event.key);
 			}
 		});
 
 		window.addEventListener("keyup", (event) => {
-			if (this.inputContext !== "canvas") return;
+			this.physicalKeys.delete(event.key);
+			const wasActive = this.activeKeys.has(event.key);
 			if (
+				wasActive &&
+				this.inputContext === "canvas" &&
 				!this.fillAnimationActive &&
 				this.keyMap[event.key]?.["release-action"]
 			) {
@@ -290,6 +394,35 @@ class MapMaker extends App{
 			this.activeKeys.delete(event.key);
 			this.pausedKeys.delete(event.key);
 		});
+	}
+	toggleSingleTileMode() {
+		if (this.singleTileMode) {
+			const view = this.singleTileView;
+			this.SingleTileEngine.exit();
+			this.singleTileMode = false;
+			this.singleTileView = null;
+			if (view) {
+				this.camera = view.camera;
+				this.zoomLevel = view.zoomLevel;
+			}
+		} else {
+			this.singleTileView = {
+				camera: { ...this.camera },
+				zoomLevel: this.zoomLevel
+			};
+			this.singleTileMode = true;
+			this.zoomLevel = 0;
+			this.SingleTileEngine.enter();
+		}
+
+		this.loadKeymap();
+		this.loadMouse();
+		this.updateToolbar();
+		if (this.zoomLevel === 1 && !this.singleTileMode) {
+			this.colorSliderEvent(this.config.annotate_color, true, false);
+		} else {
+			this.updatePixelColorPicker(this.config.selectedColor);
+		}
 	}
 	loadMouse(newMouse=false){
 		if (newMouse){
@@ -349,10 +482,11 @@ class MapMaker extends App{
 		});
 
 		// add engine keybinds
-		if (this.zoomLevel === 0) this.PixelEngine.loadMouse(this.mouse)
-		if (this.zoomLevel === 1) this.TileEngine.loadMouse(this.mouse)
-		if (this.zoomLevel === 2) this.RegionEngine.loadMouse(this.mouse)
-		if (this.zoomLevel === 3) this.SpaceEngine.loadMouse(this.mouse)
+		if (this.singleTileMode) this.SingleTileEngine.loadMouse(this.mouse)
+		else if (this.zoomLevel === 0) this.PixelEngine.loadMouse(this.mouse)
+		else if (this.zoomLevel === 1) this.TileEngine.loadMouse(this.mouse)
+		else if (this.zoomLevel === 2) this.RegionEngine.loadMouse(this.mouse)
+		else if (this.zoomLevel === 3) this.SpaceEngine.loadMouse(this.mouse)
 	}
 
 	captureUndoSnapshot() {
@@ -371,7 +505,7 @@ class MapMaker extends App{
 		this.undoHistory.push({
 			map: JSON.parse(JSON.stringify(this.map)),
 			annotations: JSON.parse(JSON.stringify(this.annotations)),
-			tilesInFocus: JSON.parse(JSON.stringify(this.mapMaker.tilesInFocus)),
+			tilesInFocus: JSON.parse(JSON.stringify(this.tilesInFocus)),
 			pixelSelection: [...this.pixelSelection],
 			images
 		});
@@ -502,6 +636,7 @@ class MapMaker extends App{
 			this.inputContext = null;
 			this.activeKeys.clear();
 			this.pausedKeys.clear();
+			this.physicalKeys?.clear();
 
 			this.shift = false;
 			this.alt = false;
@@ -578,7 +713,7 @@ class MapMaker extends App{
 				camera: this.camera,
 				config: this.config,
 				zoomLevel: this.zoomLevel,
-				tilesInFocus: this.mapMaker.tilesInFocus,
+				tilesInFocus: this.tilesInFocus,
 				annotations: this.annotations,
 				markers: this.markers,
 				images: this.saver.serializeCustomImages(this.images)
@@ -600,43 +735,30 @@ class MapMaker extends App{
 			const input = document.createElement('input');
 
 			input.type = 'file';
-			input.accept = '.json';
+			input.accept = '.json,application/json';
 
-			input.addEventListener('change', (e) => {
-				const file = e.target.files[0];
+			input.addEventListener('change', (event) => {
+				const file = event.target.files?.[0];
+				if (!file) return;
 
 				const reader = new FileReader();
 
-				reader.onload = async (e) => {
-					const save = JSON.parse(e.target.result);
-
-					if (save.map) this.map = save.map;
-					if (save.notes) this.notes = save.notes;
-					else this.notes = {};
-					if (save.camera) this.camera = save.camera;
-					if (save.config) this.config = save.config;
-					if (save.tilesInFocus) this.mapMaker.tilesInFocus = save.tilesInFocus;
-					if (save.zoomLevel) this.zoomLevel = save.zoomLevel;
-					if (save.annotations) this.annotations = save.annotations;
-					if (save.markers) this.markers = save.markers;
-					else this.regionTypes = new Map();
-					await this.loadImages(save.images);
-					
-					// normalize old map formats
-					for (const key in this.map) {
-						for (let row = 0; row < 8; row++) {
-							for (let col = 0; col < 8; col++) {
-								const tile = this.map[key]["tiles"][row][col];
-								if (typeof tile === "string" && tile !== "") {
-									this.map[key]["tiles"][row][col] = [tile, ""];
-								}
-							}
-						}
+				reader.onerror = () => {
+					const error = reader.error ?? new Error("The file could not be read.");
+					console.error(`Failed to read save file "${file.name}".`, error);
+					alert(`Failed to read save file "${file.name}".\n\n${error.message}`);
+				};
+				reader.onload = async () => {
+					try {
+						const save = JSON.parse(reader.result);
+						await this.applySave(save);
+						this.TileEngine.updateToolbar();
+						this.rebuildRegionTypes();
+						this.draw();
+					} catch (error) {
+						console.error(`Failed to load save file "${file.name}".`, error);
+						alert(`Failed to load save file "${file.name}".\n\n${error.message}`);
 					}
-					console.log("Loaded map:", this.map);
-					console.log("Loaded notes:", this.notes);
-					this.rebuildRegionTypes();
-					this.draw();
 				};
 
 				reader.readAsText(file);
@@ -728,14 +850,12 @@ class MapMaker extends App{
 				if (!window.matchMedia("(max-width: 600px)").matches) {
 					toolbar.classList.add("hide");
 					document.body.style.gridTemplateColumns = "5fr 2fr 7fr 27rem";
-					document.getElementById("tileContainer").style.width = "40%";
 				}
 			} else {
 				instructions.classList.add("hide");
 				if (!window.matchMedia("(max-width: 600px)").matches) {
 					toolbar.classList.remove("hide");
 					document.body.style.gridTemplateColumns = "2fr 2fr 7fr 27rem";
-					document.getElementById("tileContainer").style.width = "80%";
 				}
 			}
 			if (!window.matchMedia("(max-width: 600px)").matches) {
@@ -778,19 +898,21 @@ class MapMaker extends App{
 
 		
 
-		if (this.zoomLevel === 0) {
+		if (this.singleTileMode) {
+			this.SingleTileEngine.render();
+		} else if (this.zoomLevel === 0) {
 			this.PixelEngine.render();
 		}
-		if (this.zoomLevel === 1) {
+		if (!this.singleTileMode && this.zoomLevel === 1) {
 			this.TileEngine.render();
 		}
-		if (this.zoomLevel === 2) {
+		if (!this.singleTileMode && this.zoomLevel === 2) {
 			this.RegionEngine.render();
 		}
-		if (this.zoomLevel === 3) {
+		if (!this.singleTileMode && this.zoomLevel === 3) {
 			this.SpaceEngine.render();
 		}
-		this.serverManager?.renderCursors(this.ctx);
+		if (!this.singleTileMode) this.serverManager?.renderCursors(this.ctx);
 	}
 	createToolbar(){
 		const toolbar = document.getElementById("toolbar");
@@ -1306,12 +1428,18 @@ class MapMaker extends App{
 	update(){
 		this.mouse.update();
 		// update keymap
-		for (const key of this.activeKeys) {
-			if (this.keyMap[key] && !this.pausedKeys.has(key)) {
-				if (this.keyMap[key]["action"]) this.keyMap[key]["action"]();
+		const activeKeys = this.activeKeys;
+		const pausedKeys = this.pausedKeys;
+		const keyMap = this.keyMap;
+		const keymapGeneration = this.keymapGeneration;
+		for (const key of activeKeys) {
+			const binding = keyMap[key];
+			if (binding && !pausedKeys.has(key)) {
+				if (binding.action) binding.action();
 			}
-			if (this.keyMap[key] && this.keyMap[key]["type"] === "tap") {
-				this.pausedKeys.add(key);
+			if (keymapGeneration !== this.keymapGeneration) break;
+			if (binding?.type === "tap") {
+				pausedKeys.add(key);
 			}
 		}
 		this.updateCamera();
@@ -1321,7 +1449,10 @@ class MapMaker extends App{
 		const zoomLevels = [20, 0.7, 0.2];
 		if (this.zoomLevel === 0) zoomLevels[0] = 10;
 		const prevZoomLevel = this.zoomLevel;
-		if (this.camera.zoom >= zoomLevels[0]) {
+		if (this.singleTileMode) {
+			this.zoomLevel = 0;
+			this.SingleTileEngine.update();
+		} else if (this.camera.zoom >= zoomLevels[0]) {
 			this.zoomLevel = 0;
 			this.PixelEngine.update();
 		} else if (this.camera.zoom >= zoomLevels[1]) {
@@ -1411,18 +1542,11 @@ class MapMaker extends App{
 			bottom: this.camera.y + height
 		};
 	}
-	save(){
-		// save the current map
-		this.saver.save({
-			map: this.map,
-			camera: this.camera,
-			config: this.config,
-			tilesInFocus: this.mapMaker.tilesInFocus,
-			notes: this.notes,
-			zoomLevel: this.zoomLevel,
-			regionTypes: Array.from(this.regionTypes.entries())
+	save() {
+		return this.saver.save(this.images).catch(error => {
+			console.error("Failed to save MapMaker state.", error);
+			alert(`Failed to save MapMaker state.\n\n${error.message}`);
 		});
-		return;
 	}
 	rebuildRegionTypes() {
 		this.regionTypes.clear();

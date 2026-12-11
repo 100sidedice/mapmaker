@@ -190,7 +190,9 @@ export default class Saver {
 	 */
 	startAutosave(images) {
 		setInterval(() => {
-			this.save(images);
+			this.save(images).catch(error => {
+				console.error("Autosave failed.", error);
+			});
 		}, 10000);
 	}
 }
