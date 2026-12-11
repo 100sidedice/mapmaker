@@ -398,7 +398,9 @@ export default class SingleTileEngine {
         if (!image) return false;
 
         if (!this.strokeActive) {
-            this.mapMaker.captureUndoSnapshot();
+            if (!(this.config.shift && this.mouse.extraData.shiftPos && this.mapMaker.shiftUndoSnapshotCaptured)) {
+                this.mapMaker.captureUndoSnapshot();
+            }
             this.strokeActive = true;
             this.strokeTileType = tileType;
         }
@@ -1102,6 +1104,7 @@ export default class SingleTileEngine {
             // rect tool
             "Shift": { 
                 action: () => { 
+                    if (!this.config.shift) this.mapMaker.shiftUndoSnapshotCaptured = false;
                     this.config.shift = true; 
                     if (!this.mouse.extraData.shiftPos){
                         const worldPos = this.mapMaker.screenToWorld(this.mouse.x, this.mouse.y);
@@ -1109,7 +1112,12 @@ export default class SingleTileEngine {
                     }
                 }, type: "hold", 
                 "release-action": () => { 
-                    this.brush(this.mouse.getPos(), "select");
+                    if (this.mouse.extraData.shiftPos) {
+                        this.mapMaker.runShiftBrush(
+                            () => this.brush(this.mouse.getPos(), "select"),
+                            () => this.endStroke()
+                        );
+                    }
                     this.config.shift = false;
                     this.mouse.extraData.shiftPos = null; 
                 } 
@@ -2038,6 +2046,12 @@ export default class SingleTileEngine {
                     this.getBrushBounds(startPixelX, startPixelY));
             }
         }
+        if (startPixelX > endPixelX) {
+            [startPixelX, endPixelX] = [endPixelX, startPixelX];
+        }
+        if (startPixelY > endPixelY) {
+            [startPixelY, endPixelY] = [endPixelY, startPixelY];
+        }
 
         const brushPixels = this.getBrushPixels(
             startPixelX,
@@ -2259,17 +2273,17 @@ export default class SingleTileEngine {
         const data = image.getContext("2d").getImageData(0, 0, 32, 32).data;
         const start = (pixel.y * 32 + pixel.x) * 4;
         const target = Array.from(data.slice(start, start + 4));
-        const selection = [];
+        const selection = new Set(this.mapMaker.pixelSelection);
 
         for (let y = 0; y < 32; y++) {
             for (let x = 0; x < 32; x++) {
                 const index = (y * 32 + x) * 4;
                 if (target.every((channel, offset) => data[index + offset] === channel)) {
-                    selection.push(`${this.tileX + x}_${this.tileY + y}`);
+                    selection.add(`${this.tileX + x}_${this.tileY + y}`);
                 }
             }
         }
-        this.mapMaker.pixelSelection = selection;
+        this.mapMaker.pixelSelection = [...selection];
     }
 
     connectSelectedPixels() {
@@ -2334,12 +2348,18 @@ export default class SingleTileEngine {
             colorCanvas.width = 1;
             colorCanvas.height = 1;
             const colorContext = colorCanvas.getContext("2d");
+            colorContext.fillStyle = "#000000";
             colorContext.fillStyle = this.config.selectedColor;
+            const normalizedColor = colorContext.fillStyle;
+            colorContext.clearRect(0, 0, 1, 1);
+            colorContext.fillStyle = normalizedColor;
+            colorContext.fillRect(0, 0, 1, 1);
             const rgba = colorContext.getImageData(0, 0, 1, 1).data;
             const color = this.rgbToHsv(rgba[0], rgba[1], rgba[2]);
             this.adjustColor(color, mode, amount);
             const rgb = this.hsvToRgb(color[0], color[1], color[2]);
-            this.config.selectedColor = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${rgba[3] / 255})`;
+            const alpha = rgba[3] === 0 ? 1 : rgba[3] / 255;
+            this.config.selectedColor = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`;
             this.mapMaker.updatePixelColorPicker(this.config.selectedColor);
             this.mapMaker.showPixelStepStatus();
             return;

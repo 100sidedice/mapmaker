@@ -98,28 +98,43 @@ export default class TileEngine {
         const targetGroup = this.config.tileGroups.find(item => item !== group);
         if (!group || !targetGroup) return;
 
-        targetGroup.tiles.push(...group.tiles);
+        this.deleteTileTypes(group.tiles, true);
         this.config.tileGroups = this.config.tileGroups.filter(item => item !== group);
         if (this.config.selectedTileGroup === group.id) {
             this.config.selectedTileGroup = targetGroup.id;
         }
         this.updateToolbar();
         this.saveTileGroups();
+        this.updateRegions();
     }
 
     deleteTileType(tileType) {
         if (!tileType || !this.mapMaker.images[tileType]) return;
 
+        this.deleteTileTypes([tileType]);
+        this.updateToolbar();
+        this.saveTileGroups();
+        this.updateRegions();
+    }
+
+    deleteTileTypes(tileTypes, forceDelete = false) {
         const tilesToDelete = new Set();
         const tilesetsToDelete = [];
-        for (const [id, tileset] of Object.entries(this.config.tilesets ?? {})) {
-            if (!Object.values(tileset).includes(tileType)) continue;
-            tilesetsToDelete.push(id);
-            for (const [mask, type] of Object.entries(tileset)) {
-                if (mask !== "1111" && mask !== "0000") tilesToDelete.add(type);
+        for (const tileType of tileTypes) {
+            if (!tileType || !this.mapMaker.images[tileType]) continue;
+            let belongsToTileset = false;
+            for (const [id, tileset] of Object.entries(this.config.tilesets ?? {})) {
+                if (!Object.values(tileset).includes(tileType)) continue;
+                belongsToTileset = true;
+                if (!tilesetsToDelete.includes(id)) tilesetsToDelete.push(id);
+                for (const [mask, type] of Object.entries(tileset)) {
+                    if (mask !== "1111" && mask !== "0000") tilesToDelete.add(type);
+                }
+                if (forceDelete) tilesToDelete.add(tileType);
             }
+            if (!belongsToTileset) tilesToDelete.add(tileType);
         }
-        if (tilesetsToDelete.length === 0) tilesToDelete.add(tileType);
+        if (tilesToDelete.size === 0) return;
 
         for (const id of tilesetsToDelete) delete this.config.tilesets[id];
         for (const type of tilesToDelete) delete this.mapMaker.images[type];
@@ -142,9 +157,6 @@ export default class TileEngine {
         if (tilesToDelete.has(this.config.selectedTileType)) {
             this.config.selectedTileType = null;
         }
-        this.updateToolbar();
-        this.saveTileGroups();
-        this.updateRegions();
     }
 
     showTileContextMenu(event, group) {
@@ -629,7 +641,8 @@ export default class TileEngine {
 
     brush(pos, method="click", startTileX=null, startTileY=null, endTileX=null, endTileY=null){
         const worldPos = this.mapMaker.screenToWorld(pos.x, pos.y);
-        if (this.markerClick(worldPos, false)){
+        const deletingNotes = this.config.ctrl && this.mouse.get("right");
+        if (!deletingNotes && this.markerClick(worldPos, false)){
             return;
         }
         // wrapped so that later we can add in other tools if we want
@@ -656,6 +669,10 @@ export default class TileEngine {
         startTileX = Math.max(0, startTileX);
         startTileY = Math.max(0, startTileY);
         if (startTileX > endTileX || startTileY > endTileY) {
+            return;
+        }
+        if (deletingNotes) {
+            this.deleteTileNotes(startTileX, startTileY, endTileX, endTileY);
             return;
         }
         
@@ -765,6 +782,29 @@ export default class TileEngine {
 
         this.updateRegions();
         
+    }
+
+    deleteTileNotes(startTileX, startTileY, endTileX, endTileY) {
+        let deletedNote = false;
+        for (let tileY = startTileY; tileY <= endTileY; tileY++) {
+            for (let tileX = startTileX; tileX <= endTileX; tileX++) {
+                const regionX = Math.floor(tileX / 8);
+                const regionY = Math.floor(tileY / 8);
+                const localX = tileX - regionX * 8;
+                const localY = tileY - regionY * 8;
+                if (
+                    this.config.focus &&
+                    !Object.hasOwn(this.mapMaker.tilesInFocus, `${regionX}_${regionY}_${localX}_${localY}`)
+                ) {
+                    continue;
+                }
+                const noteKey = `${regionX}_${regionY}_${localX}_${localY}`;
+                if (!Object.hasOwn(this.mapMaker.notes, noteKey)) continue;
+                delete this.mapMaker.notes[noteKey];
+                deletedNote = true;
+            }
+        }
+        if (deletedNote) this.mapMaker.Notes.generateCatagories();
     }
 
     annotate(pos,event){
@@ -1087,6 +1127,7 @@ export default class TileEngine {
             // rect tool
             "Shift": { 
                 action: () => { 
+                    if (!this.config.shift) this.mapMaker.shiftUndoSnapshotCaptured = false;
                     this.config.shift = true; 
                     if (!this.mouse.extraData.shiftPos){
                         const worldPos = this.mapMaker.screenToWorld(this.mouse.x, this.mouse.y);
@@ -1094,7 +1135,9 @@ export default class TileEngine {
                     }
                 }, type: "hold", 
                 "release-action": () => { 
-                    this.brush(this.mouse.getPos(), "select");
+                    if (this.mouse.extraData.shiftPos) {
+                        this.mapMaker.runShiftBrush(() => this.brush(this.mouse.getPos(), "select"));
+                    }
                     this.config.shift = false;
                     this.mouse.extraData.shiftPos = null; 
                 } 
@@ -1979,7 +2022,7 @@ export default class TileEngine {
     }
 
     deselectAll(){
-        if (this.config.selectionExists && !this.config.alt) {
+        if (this.config.selectionExists && !this.config.alt && !this.config.ctrl) {
             for (const key in this.mapMaker.map) {
                 for (let row = 0; row < 8; row++) {
                     for (let col = 0; col < 8; col++) {

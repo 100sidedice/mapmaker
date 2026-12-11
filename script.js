@@ -67,6 +67,7 @@ class MapMaker extends App{
 		this.markers = [];
 		this.regions = {};
 		this.undoHistory = [];
+		this.shiftUndoSnapshotCaptured = false;
 		this.pixelSelection = [];
 		this.lastPicked = null;
 		this.uploadMode = false;
@@ -493,13 +494,23 @@ class MapMaker extends App{
 		this.serverManager?.beginEdit();
 		const images = {};
 		for (const [tileType, image] of Object.entries(this.images)) {
-			if (!(image instanceof HTMLCanvasElement)) continue;
-			const imageData = image.getContext("2d").getImageData(0, 0, image.width, image.height);
+			const width = image.naturalWidth || image.width;
+			const height = image.naturalHeight || image.height;
+			if (!width || !height) continue;
+			const canvas = document.createElement("canvas");
+			canvas.width = width;
+			canvas.height = height;
+			const context = canvas.getContext("2d");
+			context.drawImage(image, 0, 0, width, height);
+			const imageData = context.getImageData(0, 0, width, height);
 			images[tileType] = {
 				width: imageData.width,
 				height: imageData.height,
 				data: Array.from(imageData.data)
 			};
+		}
+		if (this.config.shift && this.mouse?.extraData.shiftPos) {
+			this.shiftUndoSnapshotCaptured = true;
 		}
 
 		this.undoHistory.push({
@@ -511,6 +522,32 @@ class MapMaker extends App{
 		});
 		if (this.undoHistory.length > 100) {
 			this.undoHistory.shift();
+		}
+	}
+
+	captureShiftUndoSnapshot() {
+		if (this.shiftUndoSnapshotCaptured) return false;
+		this.captureUndoSnapshot();
+		this.shiftUndoSnapshotCaptured = true;
+		return true;
+	}
+
+	runShiftBrush(brush, finish) {
+		const needsSnapshot = !this.shiftUndoSnapshotCaptured;
+		if (needsSnapshot) this.captureShiftUndoSnapshot();
+		else this.serverManager?.beginEdit();
+		try {
+			brush();
+		} finally {
+			try {
+				finish?.();
+			} finally {
+				try {
+					this.serverManager?.endEdit();
+				} finally {
+					this.shiftUndoSnapshotCaptured = false;
+				}
+			}
 		}
 	}
 
@@ -551,6 +588,7 @@ class MapMaker extends App{
 			restored.data.set(imageData.data);
 			ctx.putImageData(restored, 0, 0);
 		}
+		this.TileEngine.updateToolbar(true);
 		this.rebuildRegionTypes();
 		if (this.zoomLevel === 1) {
 			this.TileEngine.queue.clear();

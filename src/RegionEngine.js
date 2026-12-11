@@ -528,6 +528,7 @@ export default class RegionEngine {
             "z": { action: () => this.mapMaker.undo(), type: "tap" },
             "Shift": { 
                 action: () => { 
+                    if (!this.config.shift) this.mapMaker.shiftUndoSnapshotCaptured = false;
                     this.config.shift = true; 
                     if (!this.mouse.extraData.shiftPos){
                         const worldPos = this.mapMaker.screenToWorld(this.mouse.x, this.mouse.y);
@@ -535,7 +536,9 @@ export default class RegionEngine {
                     }
                 }, type: "hold", 
                 "release-action": () => { 
-                    this.brush(this.mouse.getPos(), "select");
+                    if (this.mouse.extraData.shiftPos) {
+                        this.mapMaker.runShiftBrush(() => this.brush(this.mouse.getPos(), "select"));
+                    }
                     this.config.shift = false;
                     this.mouse.extraData.shiftPos = null; 
                 } 

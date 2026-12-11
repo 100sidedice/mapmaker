@@ -616,6 +616,7 @@ export default class PixelEngine {
             // rect tool
             "Shift": { 
                 action: () => { 
+                    if (!this.config.shift) this.mapMaker.shiftUndoSnapshotCaptured = false;
                     this.config.shift = true; 
                     if (!this.mouse.extraData.shiftPos){
                         const worldPos = this.mapMaker.screenToWorld(this.mouse.x, this.mouse.y);
@@ -623,7 +624,9 @@ export default class PixelEngine {
                     }
                 }, type: "hold", 
                 "release-action": () => { 
-                    this.brush(this.mouse.getPos(), "select");
+                    if (this.mouse.extraData.shiftPos) {
+                        this.mapMaker.runShiftBrush(() => this.brush(this.mouse.getPos(), "select"));
+                    }
                     this.config.shift = false;
                     this.mouse.extraData.shiftPos = null; 
                 } 
@@ -1088,7 +1091,7 @@ export default class PixelEngine {
             data[start + 3]
         ];
 
-        const selection = [];
+        const selection = new Set(this.mapMaker.pixelSelection);
 
         // Select matching pixels within this tile instance.
         for (let y = 0; y < 32; y++) {
@@ -1101,12 +1104,12 @@ export default class PixelEngine {
                     data[i + 2] === target[2] &&
                     data[i + 3] === target[3]
                 ) {
-                    selection.push(`${tileX * 32 + x}_${tileY * 32 + y}`);
+                    selection.add(`${tileX * 32 + x}_${tileY * 32 + y}`);
                 }
             }
         }
 
-        this.mapMaker.pixelSelection = selection;
+        this.mapMaker.pixelSelection = [...selection];
     }
 
     selectOutline() {
